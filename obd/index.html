@@ -140,7 +140,9 @@ details{margin-top:14px}summary{cursor:pointer;font-weight:600;min-height:44px;d
 <script>
 {
 const $=id=>document.getElementById(id);
-const SERVICES=[0xfff0,0xffe0,0x18f0,0xffb0,0xae30,'e7810a71-73ae-499d-8c15-faa9aef0c3f2','6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+const full=h=>'0000'+h+'-0000-1000-8000-00805f9b34fb';
+const SERVICES=['fff0','ffe0','18f0','ffb0','ae30'].map(full).concat(['e7810a71-73ae-499d-8c15-faa9aef0c3f2','6e400001-b5a3-f393-e0a9-e50e24dcca9e']);
+const ferr=e=>{if(!e)return 'unbekannt';if(typeof e==='string')return e;const m=[e.name,e.message].filter(Boolean).join(': ');if(m)return m;try{return JSON.stringify(e)||String(e);}catch(_){return String(e);}};
 const PIDS=[
  {k:'010D',l:'Geschwindigkeit',u:'km/h',f:b=>b[0]},
  {k:'0105',l:'Kühlmittel',u:'°C',f:b=>b[0]-40},
@@ -176,7 +178,7 @@ function send(cmd,ms=4000,quiet=false){
   if(!wch){res('');return;}
   buf='';if(!quiet)log('> '+cmd,'tx');
   waiter={res:r=>{const clean=r.replace(/\r/g,'\n').replace(/\n+/g,'\n').trim();if(!quiet)log(clean||'(leer)');res(clean);},t:setTimeout(()=>{if(waiter){waiter=null;if(!quiet)log('(keine Antwort – Timeout)','sys');res(null);}},ms)};
-  try{await write(cmd);}catch(err){waiter=null;log('Schreibfehler: '+err.message,'sys');res(null);}
+  try{await write(cmd);}catch(err){waiter=null;log('Schreibfehler: '+ferr(err),'sys');res(null);}
  }));
  chain=job.catch(()=>{});return job;
 }
@@ -204,14 +206,20 @@ function pidBytes(r,pid){
 async function connect(){
  if(!navigator.bluetooth){$('noBt').style.display='block';return;}
  const extra=$('uuid').value.trim().toLowerCase();
- const opt=[...SERVICES];if(extra)opt.push(/^[0-9a-f]{4}$/.test(extra)?parseInt(extra,16):extra);
+ const opt=[...SERVICES];if(extra)opt.push(/^[0-9a-f]{4}$/.test(extra)?full(extra):extra);
+ let step='Gerätesuche';
  try{
   status('Suche Adapter …');
   dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:opt});
+  step='Verbindungsaufbau';
   dev.addEventListener('gattserverdisconnected',()=>{status('Verbindung getrennt','err');setOn(false);live=false;wch=null;$('bLive').textContent='Live-Daten starten';});
   log('Verbinde mit '+(dev.name||'unbekanntes Gerät')+' …','sys');
   const srv=await dev.gatt.connect();
-  const services=await srv.getPrimaryServices();
+  step='Dienste lesen';
+  let services=[];
+  try{services=await srv.getPrimaryServices();}catch(e){log('Alle Dienste auf einmal geht nicht ('+ferr(e)+'), prüfe einzeln …','sys');}
+  if(!services.length){for(const u of opt){try{services.push(await srv.getPrimaryService(u));}catch(_){}}}
+  if(!services.length)log('Keiner der bekannten OBD-Dienste gefunden.','sys');
   let nch=null;wch=null;
   for(const s of services){
    log('Service '+s.uuid,'sys');
@@ -223,10 +231,12 @@ async function connect(){
    }
   }
   if(!nch||!wch){status('Kein Datenkanal gefunden','err');log('Kein passender Daten-Kanal gefunden. Siehe „Erweitert“ unten.','sys');wch=null;return;}
+  step='Benachrichtigungen starten';
   await nch.startNotifications();nch.addEventListener('characteristicvaluechanged',onData);
   status('Verbunden – teste Adapter …','on');setOn(true);
+  step='Adapter-Test';
   await init();
- }catch(err){status('Nicht verbunden','err');log('Fehler: '+err.message,'sys');}
+ }catch(err){status('Nicht verbunden','err');log('Fehler bei „'+step+'“: '+ferr(err),'sys');if(step==='Gerätesuche')log('Tipp: In der Geräteliste den Adapter antippen. Erscheint er nicht, Carly-App schließen und Stecker kurz ab- und wieder anstecken.','sys');}
 }
 
 async function init(){
