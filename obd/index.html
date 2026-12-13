@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OBD Werkstatt</title>
+<meta name="claude:search" content="Ein OBD2-Diagnose-Tool im Browser, das sich per Bluetooth Low Energy mit einem OBD-Adapter verbindet. Man liest Fehlercodes, löscht sie, sieht Live-Daten wie Drehzahl und Temperatur und kann Befehle im Terminal senden. Aufgebaut wie ein dunkles Kombiinstrument mit Drehzahlmesser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: nüchternes Werkstatt-Instrument, klar und robust
+   IDEA: ein Kombiinstrument mit Tacho, Kontrollanzeigen und Diagnose-Ausdruck
+   PICTURE: großer Drehzahlmesser mit Live-Nadel, darunter Kacheln
+   COLOUR+TYPE: Graphit, Instrumentenweiß, Rot wie der Drehzahlbereich; Barlow Semi Condensed
+   LAYOUT: Status, Tacho + Kacheln, Fehlerspeicher, Terminal, gestapelt auf dem Handy */
+:root{color-scheme:light dark;--bg:light-dark(#eceef0,#121416);--panel:light-dark(#fff,#1c1f22);--ink:light-dark(#15181b,#eef1f3);--mute:light-dark(#5b6570,#93a0ab);--line:light-dark(#d4d9de,#2c3136);--red:#e0412b;--ok:light-dark(#1d7a4a,#4fc283)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.num{font-family:"Barlow Semi Condensed",Barlow,sans-serif}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px);max-width:1240px;margin:auto}
+button,input{font:inherit;font-size:16px;min-height:44px;border-radius:10px}
+button{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 16px;cursor:pointer;font-weight:600}
+button.pri{background:var(--red);border-color:var(--red);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;margin:0}
+.sub{color:var(--mute);margin:4px 0 0}
+.stat{display:flex;align-items:center;gap:10px;font-weight:600}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--mute)}
+.dot.on{background:var(--ok)}.dot.err{background:var(--red)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.warn{margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--red);display:none}
+</style>
+<section class="band">
+  <div class="top">
+    <div>
+      <h1>OBD Werkstatt</h1>
+      <p class="sub">OBD2-Diagnose über Bluetooth LE, ohne Konto und ohne Abo</p>
+    </div>
+    <div class="stat"><span class="dot" id="dot"></span><span id="stxt">Nicht verbunden</span></div>
+  </div>
+  <div class="btns">
+    <button class="pri" id="bConn">Adapter verbinden</button>
+    <button id="bDisc" disabled>Trennen</button>
+  </div>
+  <div class="warn" id="noBt">Dieser Browser kann kein Web-Bluetooth. Öffne die Seite in Chrome oder Edge (Android, Windows, macOS, Linux) oder auf dem iPhone in der App „Bluefy“.</div>
+</section>
+
+<style>
+.cluster{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:18px;align-items:stretch}
+.dial{background:#0d0f11;border-radius:22px;padding:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#eef1f3}
+.dial svg{width:100%;max-width:420px;height:auto}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.tile .l{color:var(--mute);font-size:14px}
+.tile .num{font-size:34px;font-weight:700;line-height:1.1;white-space:nowrap}
+.tile .u{font-size:16px;color:var(--mute);margin-left:4px}
+@media(max-width:760px){.cluster{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band">
+  <div class="cluster">
+    <div class="dial">
+      <svg viewBox="0 0 300 220" aria-label="Drehzahlmesser">
+        <g id="ticks"></g>
+        <path d="M 52 177 A 120 120 0 1 1 248 177" fill="none" stroke="#2a2f34" stroke-width="3"/>
+        <line id="needle" x1="150" y1="150" x2="150" y2="48" stroke="#e0412b" stroke-width="4" stroke-linecap="round" transform="rotate(-125 150 150)" style="transition:transform .35s"/>
+        <circle cx="150" cy="150" r="11" fill="#e0412b"/>
+        <text x="150" y="200" text-anchor="middle" font-family="Barlow Semi Condensed" font-size="30" font-weight="700" fill="#eef1f3" id="rpmTxt">–</text>
+        <text x="150" y="216" text-anchor="middle" font-family="Barlow" font-size="11" fill="#93a0ab">U/min</text>
+      </svg>
+      <div class="btns"><button id="bLive" disabled>Live-Daten starten</button></div>
+    </div>
+    <div class="tiles" id="tiles"></div>
+  </div>
+</section>
+
+<style>
+h2{font-size:28px;line-height:1.1;margin:0 0 12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px}
+.info{display:grid;grid-template-columns:8em minmax(0,1fr);gap:4px 12px;margin:0 0 14px}
+.info dt{color:var(--mute)}.info dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.dtc{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:8px}
+.dtc li{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;padding:10px 12px;border-radius:10px;background:var(--bg)}
+.dtc b{font-family:"Barlow Semi Condensed";font-size:22px;color:var(--red)}
+.dtc span{color:var(--mute)}
+.empty{color:var(--mute);margin:14px 0 0}
+.ask{display:none;margin-top:12px;padding:12px;border-radius:10px;border:1px solid var(--red)}
+</style>
+<section class="band">
+  <div class="card">
+    <h2>Fahrzeug und Fehlerspeicher</h2>
+    <dl class="info">
+      <dt>Adapter</dt><dd id="iAd">–</dd>
+      <dt>Protokoll</dt><dd id="iPr">–</dd>
+      <dt>FIN</dt><dd id="iVin">–</dd>
+      <dt>Batterie</dt><dd id="iBat">–</dd>
+    </dl>
+    <div class="btns">
+      <button id="bVin" disabled>FIN lesen</button>
+      <button id="bDtc" disabled>Fehler auslesen</button>
+      <button id="bClr" disabled>Fehler löschen</button>
+    </div>
+    <div class="ask" id="ask">Fehlerspeicher wirklich löschen? Dabei wird auch die Motorkontrollleuchte zurückgesetzt und Readiness-Werte gehen verloren. Zündung an, Motor aus.
+      <div class="btns"><button class="pri" id="bClrYes">Ja, löschen</button><button id="bClrNo">Abbrechen</button></div>
+    </div>
+    <ul class="dtc" id="dtcList"></ul>
+    <p class="empty" id="dtcEmpty">Noch nicht ausgelesen. Es werden gespeicherte (Modus 03) und anstehende Fehler (Modus 07) gelesen.</p>
+  </div>
+</section>
+
+<style>
+.term{background:#0d0f11;color:#cfe3d6;border-radius:14px;padding:14px;height:300px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.term .tx{color:#ffb4a6}.term .sys{color:#93a0ab}
+.row{display:flex;gap:8px;margin-top:10px}
+.row input{flex:1;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 12px;font-family:ui-monospace,Menlo,monospace}
+details{margin-top:14px}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.hint{color:var(--mute);font-size:15px}
+</style>
+<section class="band">
+  <div class="card">
+    <h2>Terminal</h2>
+    <div class="term" id="term"></div>
+    <form class="row" id="fCmd"><input id="cmd" placeholder="z. B. ATI, 010C, ATRV" autocomplete="off" autocapitalize="characters"><button id="bSend" disabled>Senden</button></form>
+    <details>
+      <summary>Erweitert: eigene Bluetooth-Service-UUID</summary>
+      <p class="hint">Findet die App keinen Datenkanal, zeigt die kostenlose App „nRF Connect“ die Services des Adapters. Trage die UUID hier ein und verbinde neu.</p>
+      <div class="row"><input id="uuid" placeholder="z. B. 0000fff0-0000-1000-8000-00805f9b34fb"></div>
+    </details>
+  </div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const SERVICES=[0xfff0,0xffe0,0x18f0,0xffb0,0xae30,'e7810a71-73ae-499d-8c15-faa9aef0c3f2','6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+const PIDS=[
+ {k:'010D',l:'Geschwindigkeit',u:'km/h',f:b=>b[0]},
+ {k:'0105',l:'Kühlmittel',u:'°C',f:b=>b[0]-40},
+ {k:'0104',l:'Motorlast',u:'%',f:b=>Math.round(b[0]*100/255)},
+ {k:'0111',l:'Drosselklappe',u:'%',f:b=>Math.round(b[0]*100/255)},
+ {k:'010F',l:'Ansaugluft',u:'°C',f:b=>b[0]-40},
+ {k:'012F',l:'Tankfüllung',u:'%',f:b=>Math.round(b[0]*100/255)}];
+let dev=null,wch=null,buf='',waiter=null,chain=Promise.resolve(),live=false,isCan=false,unsup=new Set();
+
+/* Tacho-Skala */
+let t='';for(let i=0;i<=8;i++){const a=(-125+i*250/8)*Math.PI/180,x=150+Math.sin(a)*112,y=150-Math.cos(a)*112,x2=150+Math.sin(a)*96,y2=150-Math.cos(a)*96,tx=150+Math.sin(a)*80,ty=150-Math.cos(a)*80+5;
+ t+=`<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2}" stroke="${i>=6?'#e0412b':'#eef1f3'}" stroke-width="3"/><text x="${tx}" y="${ty}" text-anchor="middle" font-family="Barlow Semi Condensed" font-size="15" fill="${i>=6?'#e0412b':'#c9d1d8'}">${i}</text>`;}
+$('ticks').innerHTML=t;
+$('tiles').innerHTML=PIDS.map(p=>`<div class="tile"><div class="l">${p.l}</div><div class="num"><span id="v${p.k}">–</span><span class="u">${p.u}</span></div></div>`).join('');
+
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function log(s,c=''){const d=document.createElement('div');if(c)d.className=c;d.textContent=s;const T=$('term');T.appendChild(d);T.scrollTop=T.scrollHeight;}
+function status(s,c){$('stxt').textContent=s;$('dot').className='dot '+(c||'');}
+function setOn(on){['bDisc','bLive','bVin','bDtc','bClr','bSend'].forEach(i=>$(i).disabled=!on);$('bConn').disabled=on;}
+
+function onData(e){
+ buf+=new TextDecoder().decode(e.target.value);
+ const i=buf.indexOf('>');
+ if(i>=0&&waiter){const r=buf.slice(0,i);buf=buf.slice(i+1);const w=waiter;waiter=null;clearTimeout(w.t);w.res(r);}
+}
+async function write(s){
+ const data=new TextEncoder().encode(s+'\r');
+ for(let i=0;i<data.length;i+=20){const part=data.slice(i,i+20);
+  if(wch.properties.writeWithoutResponse) await wch.writeValueWithoutResponse(part); else await wch.writeValueWithResponse(part);}
+}
+function send(cmd,ms=4000,quiet=false){
+ const job=chain.then(()=>new Promise(async(res)=>{
+  if(!wch){res('');return;}
+  buf='';if(!quiet)log('> '+cmd,'tx');
+  waiter={res:r=>{const clean=r.replace(/\r/g,'\n').replace(/\n+/g,'\n').trim();if(!quiet)log(clean||'(leer)');res(clean);},t:setTimeout(()=>{if(waiter){waiter=null;if(!quiet)log('(keine Antwort – Timeout)','sys');res(null);}},ms)};
+  try{await write(cmd);}catch(err){waiter=null;log('Schreibfehler: '+err.message,'sys');res(null);}
+ }));
+ chain=job.catch(()=>{});return job;
+}
+
+/* Antworten in Byte-Nachrichten zerlegen (je Steuergerät eine) */
+function messages(r){
+ if(!r)return[];
+ const lines=r.split('\n').map(l=>l.trim()).filter(l=>l&&!/SEARCHING|BUS INIT|^OK$/i.test(l));
+ const out=[];let multi='';
+ for(const l of lines){
+  if(/^[0-9A-F]{3}$/i.test(l))continue;
+  const m=l.match(/^([0-9A-F]):\s*(.*)$/i);
+  if(m){multi+=m[2];continue;}
+  if(/^[0-9A-F\s]+$/i.test(l))out.push(l);
+ }
+ if(multi)out.push(multi);
+ return out.map(s=>(s.replace(/\s/g,'').match(/../g)||[]).map(h=>parseInt(h,16)));
+}
+function pidBytes(r,pid){
+ const mode=parseInt(pid.slice(0,2),16)+0x40,p=parseInt(pid.slice(2),16);
+ for(const b of messages(r)){const i=b.findIndex((x,j)=>x===mode&&b[j+1]===p);if(i>=0)return b.slice(i+2);}
+ return null;
+}
+
+async function connect(){
+ if(!navigator.bluetooth){$('noBt').style.display='block';return;}
+ const extra=$('uuid').value.trim().toLowerCase();
+ const opt=[...SERVICES];if(extra)opt.push(/^[0-9a-f]{4}$/.test(extra)?parseInt(extra,16):extra);
+ try{
+  status('Suche Adapter …');
+  dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:opt});
+  dev.addEventListener('gattserverdisconnected',()=>{status('Verbindung getrennt','err');setOn(false);live=false;wch=null;$('bLive').textContent='Live-Daten starten';});
+  log('Verbinde mit '+(dev.name||'unbekanntes Gerät')+' …','sys');
+  const srv=await dev.gatt.connect();
+  const services=await srv.getPrimaryServices();
+  let nch=null;wch=null;
+  for(const s of services){
+   log('Service '+s.uuid,'sys');
+   for(const c of await s.getCharacteristics()){
+    const p=c.properties,f=[p.read&&'read',p.write&&'write',p.writeWithoutResponse&&'writeNoResp',p.notify&&'notify',p.indicate&&'indicate'].filter(Boolean).join(',');
+    log('  Kanal '+c.uuid+' ['+f+']','sys');
+    if(!nch&&(p.notify||p.indicate))nch=c;
+    if(!wch&&(p.write||p.writeWithoutResponse))wch=c;
+   }
+  }
+  if(!nch||!wch){status('Kein Datenkanal gefunden','err');log('Kein passender Daten-Kanal gefunden. Siehe „Erweitert“ unten.','sys');wch=null;return;}
+  await nch.startNotifications();nch.addEventListener('characteristicvaluechanged',onData);
+  status('Verbunden – teste Adapter …','on');setOn(true);
+  await init();
+ }catch(err){status('Nicht verbunden','err');log('Fehler: '+err.message,'sys');}
+}
+
+async function init(){
+ const id=await send('ATZ',6000);
+ if(id===null||!/ELM|STN|OBD|v\d/i.test(id)){
+  log('Der Adapter antwortet nicht wie ein ELM327. Vermutlich spricht er nur mit der Carly-App (eigenes, geschütztes Protokoll). Diese App funktioniert dann mit einem Standard-ELM327-BLE-Adapter.','sys');
+  status('Adapter antwortet nicht auf ELM327','err');$('iAd').textContent='nicht ELM327-kompatibel';
+  return;
+ }
+ $('iAd').textContent=id.split('\n').pop();
+ for(const c of ['ATE0','ATL0','ATS1','ATH0','ATAT1','ATSP0'])await send(c);
+ status('Verbinde mit Fahrzeug …','on');
+ const r=await send('0100',12000);
+ if(!r||/UNABLE|NO DATA|ERROR|\?/i.test(r)){status('Adapter ok, Fahrzeug antwortet nicht','err');log('Zündung einschalten und erneut „Fehler auslesen“ tippen.','sys');}
+ else status('Verbunden','on');
+ const dp=(await send('ATDPN'))||'';const n=parseInt(dp.replace(/[^0-9A-C]/gi,'').slice(-1),16);isCan=n>=6;
+ $('iPr').textContent=(await send('ATDP'))||'–';
+ readBat();
+}
+async function readBat(){const v=await send('ATRV',3000,live);if(v)$('iBat').textContent=v.split('\n').pop();}
+
+async function readVin(){
+ const r=await send('0902',6000);
+ let bytes=[];for(const b of messages(r)){let i=0;while(i<b.length){if(b[i]===0x49&&b[i+1]===0x02){i+=3;continue;}bytes.push(b[i]);i++;}}
+ const s=bytes.map(x=>String.fromCharCode(x)).join('').replace(/[^A-HJ-NPR-Z0-9]/g,'');
+ $('iVin').textContent=s.length>=17?s.slice(-17):'nicht verfügbar';
+}
+
+function decodeDtc(a,b){return 'PCBU'[a>>6]+((a>>4)&3)+(a&15).toString(16).toUpperCase()+b.toString(16).padStart(2,'0').toUpperCase();}
+async function readDtcs(){
+ const found=[];
+ for(const [m,lab] of [['03','gespeichert'],['07','anstehend']]){
+  const r=await send(m,8000);const resp=parseInt(m,16)+0x40;
+  for(const b of messages(r)){
+   const i=b.indexOf(resp);if(i<0)continue;
+   let d=b.slice(i+1);if(isCan){const n=d[0];d=d.slice(1,1+n*2);}
+   for(let j=0;j+1<d.length;j+=2){if(d[j]||d[j+1]){const c=decodeDtc(d[j],d[j+1]);if(!found.some(f=>f.c===c&&f.l===lab))found.push({c,l:lab});}}
+  }
+ }
+ $('dtcList').innerHTML=found.map(f=>`<li><b>${esc(f.c)}</b><span>${esc(f.l)}</span><a href="https://www.google.com/search?q=${encodeURIComponent(f.c+' OBD2 Fehlercode')}" target="_blank" rel="noopener">Bedeutung suchen</a></li>`).join('');
+ $('dtcEmpty').textContent=found.length?'':'Keine Fehlercodes gefunden.';
+}
+async function clearDtcs(){$('ask').style.display='none';const r=await send('04',8000);log(/44/.test(r||'')?'Fehlerspeicher gelöscht.':'Löschen nicht bestätigt.','sys');readDtcs();}
+
+async function liveLoop(){
+ let n=0;
+ while(live&&wch){
+  const r=pidBytes(await send('010C',3000,true),'010C');
+  if(r&&r.length>=2){const rpm=Math.round((r[0]*256+r[1])/4);$('rpmTxt').textContent=rpm;$('needle').setAttribute('transform',`rotate(${-125+Math.min(rpm,8000)/8000*250} 150 150)`);}
+  for(const p of PIDS){
+   if(!live)break;if(unsup.has(p.k))continue;
+   const b=pidBytes(await send(p.k,3000,true),p.k);
+   if(b&&b.length)$('v'+p.k).textContent=p.f(b);else unsup.add(p.k);
+  }
+  if(++n%10===0)readBat();
+ }
+}
+
+$('bConn').onclick=connect;
+$('bDisc').onclick=()=>{live=false;if(dev&&dev.gatt.connected)dev.gatt.disconnect();};
+$('bVin').onclick=readVin;$('bDtc').onclick=readDtcs;
+$('bClr').onclick=()=>{$('ask').style.display='block';};
+$('bClrNo').onclick=()=>{$('ask').style.display='none';};$('bClrYes').onclick=clearDtcs;
+$('bLive').onclick=()=>{live=!live;$('bLive').textContent=live?'Live-Daten stoppen':'Live-Daten starten';if(live){unsup.clear();liveLoop();}};
+$('fCmd').onsubmit=e=>{e.preventDefault();const c=$('cmd').value.trim().toUpperCase();if(c){send(c,6000);$('cmd').value='';}};
+if(!navigator.bluetooth)$('noBt').style.display='block';
+log('Bereit. Zündung einschalten, Adapter einstecken, dann „Adapter verbinden“.','sys');
+}
+</script>
+</body>
+</html>
